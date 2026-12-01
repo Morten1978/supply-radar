@@ -62,7 +62,7 @@ function classifyTopics(text) {
   const topics = [];
 
   if (
-    /emballage|plast|kontaktmaterial|migration|bisphenol|pfas|genanvendt|pap|karton|metal|keramik|packaging|plastic|contact material|recycled|10\/2011|2022\/1616|1935\/2004|2023\/2006|ppwr|fcm/.test(
+    /emballage|plast|kontaktmaterial|migration|bisphenol|pfas|genanvendt|pap|karton|metal|keramik|glasstykker|packaging|plastic|contact material|recycled|10\/2011|2022\/1616|1935\/2004|2023\/2006|ppwr|fcm/.test(
       t
     )
   ) {
@@ -78,7 +78,7 @@ function classifyTopics(text) {
   }
 
   if (
-    /veterinær|dyresundhed|woah|oie|influenza|swine|fever|bluetongue|zoonos|slagteri|kød|meat|poultry|pui|animal health|slaughter|veterinary|853\/2004|2016\/429|traces|sanitary/.test(
+    /veterinær|dyresundhed|woah|oie|influenza|swine|fever|bluetongue|zoonos|slagteri|kød|svinekød|oksekød|fjerkræ|kylling|pålæg|meat|poultry|pui|animal health|slaughter|veterinary|853\/2004|2016\/429|traces|sanitary/.test(
       t
     )
   ) {
@@ -86,7 +86,7 @@ function classifyTopics(text) {
   }
 
   if (
-    /fødevar|hygiejne|mærkning|allergen|salmonella|listeria|campylobacter|pesticid|mrl|food|hygiene|labelling|labeling|allergen|contaminant|novel food|dairy|mejeri|fiskeri|178\/2002|852\/2004|1169\/2011|2023\/915|2073\/2005|2017\/625|additive|organic/.test(
+    /fødevar|hygiejne|mærkning|allergen|salmonella|listeria|campylobacter|pesticid|mrl|food|hygiene|labelling|labeling|allergen|contaminant|novel food|dairy|mejeri|fiskeri|178\/2002|852\/2004|1169\/2011|2023\/915|2073\/2005|2017\/625|additive|organic|tilbagekald/.test(
       t
     )
   ) {
@@ -117,7 +117,6 @@ function extractText(val, fallback = '') {
   return String(val);
 }
 
-// Omskriver engelske EUR-Lex URL'er til dansk sprogversion (/DA/)
 function toDanishEurLexUrl(url) {
   if (!url) return 'https://eur-lex.europa.eu/homepage.html?locale=da';
   return url.replace('/legal-content/EN/', '/legal-content/DA/');
@@ -304,398 +303,102 @@ async function fetchWoahAnimalHealth() {
   }
 }
 
-async function fetchRasffAlerts() {
+// Danske tilbagekaldelser fra Fødevarestyrelsen
+async function fetchFvstRecalls() {
+  const nowIso = new Date().toISOString();
+  const collected = [];
+  const seenUrls = new Set();
+
+  // 1. Forsøg Fødevarestyrelsens RSS-feed
   try {
-    const res = await fetch(
-      'https://webgate.ec.europa.eu/rasff-window/backend/public/notification/search/consolidated/',
-      {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Accept: 'application/json'
-        },
-        body: JSON.stringify({
-          parameters: { pageNumber: 1, pageSize: 12 },
-          sort: { field: 'EC_VALIDATION_DATE', direction: 'DESC' }
-        })
-      }
-    );
-
-    if (res.ok) {
-      const data = await res.json();
-      const list = data.notifications || data.content || data.results || [];
-      if (Array.isArray(list) && list.length > 0) {
-        return list.slice(0, 12).map((n, idx) => {
-          const subject = extractText(n.subject || n.product, 'RASFF Fødevareadvarsel');
-          const origin = extractText(n.originCountries || n.origin, 'EU / Import');
-          const notifying = extractText(n.notifyingCountry, 'EU');
-          const category = extractText(n.productCategory, 'Fødevarer/Foder/FCM');
-          const ref = extractText(n.reference, `rasff-${idx}`);
-          const notifId = n.id || n.notificationId;
-          const directUrl = notifId
-            ? `https://webgate.ec.europa.eu/rasff-window/screen/notification/${notifId}`
-            : `https://webgate.ec.europa.eu/rasff-window/screen/search?reference=${encodeURIComponent(ref)}`;
-
-          return {
-            type: 'Feature',
-            geometry: {
-              type: 'Point',
-              coordinates: geocodeText(`${origin} ${subject}`, [4.37, 50.85], idx)
-            },
-            properties: {
-              id: `rasff-${ref}`,
-              layer: 'rasff',
-              region: 'EU',
-              topics: classifyTopics(`${subject} ${category}`),
-              severity: 'high',
-              title: `RASFF (${ref}): ${subject}`,
-              summary: `Oprindelse: ${origin} | Anmeldt af: ${notifying} | Kategori: ${category}`,
-              source: 'EU RASFF Live',
-              timestamp: n.ecValidationDate || new Date().toISOString(),
-              url: directUrl
-            }
-          };
+    const rssRes = await fetch('https://foedevarestyrelsen.dk/rss/tilbagekaldelser', {
+      headers: { 'User-Agent': 'SupplyRegulatoryRadar/1.0' }
+    });
+    if (rssRes.ok) {
+      const xml = await rssRes.text();
+      const items = parseRssItems(xml, 10);
+      for (const item of items) {
+        if (!item.link || seenUrls.has(item.link)) continue;
+        seenUrls.add(item.link);
+        collected.push({
+          title: item.title,
+          desc: item.desc,
+          link: item.link,
+          pubDate: item.pubDate
         });
       }
     }
   } catch {
-    // Fallback til portal-node
+    // Fortsæt til HTML-fallback
   }
 
-  return [
-    {
-      type: 'Feature',
-      geometry: { type: 'Point', coordinates: [4.37, 50.85] },
-      properties: {
-        id: 'rasff-portal',
-        layer: 'rasff',
-        region: 'EU',
-        topics: ['food', 'feed', 'packaging'],
-        severity: 'high',
-        title: 'EU RASFF Window (Fødevarer, Foder & Emballage/FCM)',
-        summary: 'Overvågning af grænseafvisninger, mikrobiologi, mykotoksiner og migration fra emballage.',
-        source: 'EU RASFF',
-        timestamp: new Date().toISOString(),
-        url: 'https://webgate.ec.europa.eu/rasff-window/screen/search'
-      }
-    }
-  ];
-}
-
-async function fetchWeatherHubs() {
-  const weatherPoints = [
-    { name: 'Storebælt / Nyborg', lat: 55.31, lon: 10.79, region: 'DK' },
-    { name: 'Rotterdam / Nordsøen', lat: 51.95, lon: 4.14, region: 'EU' },
-    { name: 'Suez / Østlige Middelhav', lat: 30.58, lon: 32.27, region: 'GLOBAL' },
-    { name: 'São Paulo (Kaffe/Sukker-bælte)', lat: -23.55, lon: -46.63, region: 'GLOBAL' },
-    { name: 'Midtvesten USA (Korn/Soja)', lat: 41.87, lon: -93.09, region: 'GLOBAL' }
-  ];
-
-  const results = await Promise.all(
-    weatherPoints.map(async (pt, idx) => {
-      try {
-        const url = `https://api.open-meteo.com/v1/forecast?latitude=${pt.lat}&longitude=${pt.lon}&current=temperature_2m,wind_speed_10m,precipitation`;
-        const res = await fetch(url);
-        const data = await res.json();
-        const cur = data.current || {};
-        const wind = cur.wind_speed_10m ?? 0;
-        return {
-          type: 'Feature',
-          geometry: { type: 'Point', coordinates: [pt.lon, pt.lat] },
-          properties: {
-            id: `weather-${idx}`,
-            layer: 'weather',
-            region: pt.region,
-            topics: ['general'],
-            severity: wind > 45 ? 'high' : wind > 25 ? 'medium' : 'info',
-            title: `Vejr & Logistik: ${pt.name}`,
-            summary: `Temp: ${cur.temperature_2m}°C | Vind: ${wind} km/t | Nedbør: ${cur.precipitation} mm`,
-            source: 'Open-Meteo Live',
-            timestamp: cur.time || new Date().toISOString(),
-            url: 'https://open-meteo.com/'
-          }
-        };
-      } catch {
-        return null;
-      }
-    })
-  );
-
-  return results.filter(Boolean);
-}
-
-async function fetchEurLexLegislation() {
-  const nowIso = new Date().toISOString();
-
-  // 1. Live EUR-Lex RSS-feeds (L-serien vedtagne retsakter + COM lovforslag)
-  const feeds = [
-    'https://eur-lex.europa.eu/EN/display-feed.rss?rssId=162',
-    'https://eur-lex.europa.eu/EN/display-feed.rss?rssId=161'
-  ];
-
-  const seenTitles = new Set();
-  const liveItems = [];
-
-  for (const feedUrl of feeds) {
+  // 2. Fallback: Hent direkte fra tilbagekaldelsesoversigten på foedevarestyrelsen.dk
+  if (collected.length === 0) {
     try {
-      const res = await fetch(feedUrl);
-      const xml = await res.text();
-      const items = parseRssItems(xml, 60);
-      for (const item of items) {
-        if (seenTitles.has(item.title)) continue;
-        if (matchesDomain(`${item.title} ${item.desc}`)) {
-          seenTitles.add(item.title);
-          liveItems.push(item);
+      const htmlRes = await fetch('https://foedevarestyrelsen.dk/nyheder/tilbagekaldelser', {
+        headers: { 'User-Agent': 'SupplyRegulatoryRadar/1.0' }
+      });
+      if (htmlRes.ok) {
+        const html = await htmlRes.text();
+        const linkRegex = /<a[^>]+href="(\/nyheder\/tilbagekaldelser\/[^"]+)"[^>]*>([\s\S]*?)<\/a>/gi;
+        let match;
+        while ((match = linkRegex.exec(html)) !== null && collected.length < 8) {
+          const path = match[1];
+          const fullUrl = `https://foedevarestyrelsen.dk${path}`;
+          const rawTitle = match[2].replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim();
+          if (!rawTitle || rawTitle.length < 12 || seenUrls.has(fullUrl)) continue;
+          seenUrls.add(fullUrl);
+          collected.push({
+            title: rawTitle,
+            desc: 'Officiel dansk tilbagekaldelse publiceret af Fødevarestyrelsen (klik for batchnumre, årsag og leverandør).',
+            link: fullUrl,
+            pubDate: nowIso
+          });
         }
       }
     } catch {
-      // Fortsæt til næste feed
+      // Fortsæt til portal-kort
     }
   }
 
-  const mappedLive = liveItems.slice(0, 12).map((item, idx) => ({
+  const dkCoords = [
+    [12.35, 55.66], // Glostrup (FVST)
+    [10.2, 56.15],  // Aarhus
+    [9.47, 55.49],  // Kolding
+    [10.38, 55.39], // Odense
+    [9.92, 57.04],  // Aalborg
+    [8.45, 55.47],  // Esbjerg
+    [11.79, 55.23], // Næstved
+    [9.53, 55.71]   // Vejle
+  ];
+
+  const features = collected.slice(0, 8).map((item, idx) => ({
     type: 'Feature',
     geometry: {
       type: 'Point',
-      coordinates: [4.35 + (idx % 4) * 0.04, 50.84 + Math.floor(idx / 4) * 0.03]
+      coordinates: dkCoords[idx % dkCoords.length]
     },
     properties: {
-      id: `eurlex-live-${idx}`,
-      layer: 'regulatory',
-      region: 'EU',
+      id: `fvst-recall-${idx}`,
+      layer: 'rasff',
+      region: 'DK',
       topics: classifyTopics(`${item.title} ${item.desc}`),
-      severity: /plastic|packaging|contaminant|mycotoxin|pfas|recall|ban/i.test(item.title)
-        ? 'high'
-        : 'medium',
-      title: `EUR-Lex (Ny): ${item.title}`,
-      summary: item.desc || 'Ny EU-forordning / gennemførelsesretsakt inden for fødevarer, foder eller emballage.',
-      source: 'EUR-Lex Live (DA)',
+      severity: 'high',
+      title: `FVST Tilbagekaldelse: ${item.title}`,
+      summary: item.desc || 'Dansk tilbagekaldelse af fødevare, foder eller emballage.',
+      source: 'Fødevarestyrelsen (DK)',
       timestamp: item.pubDate,
-      url: toDanishEurLexUrl(item.link)
+      url: item.link
     }
   }));
 
-  // 2. Konsoliderede EU-kerneforordninger på dansk (CELEX) for alle 4 emneområder
-  const coreEurLex = [
-    // EMBALLAGE & PLAST (FCM)
-    {
-      id: 'celex-1935-2004',
-      coords: [4.37, 50.86],
-      topics: ['packaging', 'food'],
-      severity: 'medium',
-      title: 'CELEX 32004R1935 – Rammeforordningen for fødevarekontaktmaterialer (FCM)',
-      summary:
-        'Grundlæggende EU-krav om inerthed, sporbarhed i alle led og overensstemmelseserklæringer (DoC) for al emballage.',
-      url: 'https://eur-lex.europa.eu/legal-content/DA/TXT/?uri=CELEX:02004R1935-20210327'
-    },
-    {
-      id: 'celex-10-2011',
-      coords: [4.39, 50.86],
-      topics: ['packaging', 'food'],
-      severity: 'high',
-      title: 'CELEX 32011R0010 – Plastforordningen (Positivliste & Migrationstest)',
-      summary:
-        'Konsolideret tekst med godkendte monomerer/additiver, samlede og specifikke migrationsgrænser (OML/SML) og simulanter.',
-      url: 'https://eur-lex.europa.eu/legal-content/DA/TXT/?uri=CELEX:02011R0010-20230831'
-    },
-    {
-      id: 'celex-2022-1616',
-      coords: [4.41, 50.85],
-      topics: ['packaging'],
-      severity: 'high',
-      title: 'CELEX 32022R1616 – Genanvendt plast i fødevareemballage',
-      summary:
-        'Krav til genanvendelsesteknologier, kvalitetssikringssystemer og overensstemmelseserklæringer ved brug af rPET/genanvendt plast.',
-      url: 'https://eur-lex.europa.eu/legal-content/DA/TXT/?uri=CELEX:32022R1616'
-    },
-    {
-      id: 'celex-2025-40-ppwr',
-      coords: [4.43, 50.85],
-      topics: ['packaging'],
-      severity: 'high',
-      title: 'CELEX 32025R0040 – EU Emballage- og emballageaffaldsforordningen (PPWR)',
-      summary:
-        'Nye EU-regler om genanvendelighed, minimumsindhold af genanvendt plast, PFAS-grænseværdier i emballage og mærkning.',
-      url: 'https://eur-lex.europa.eu/legal-content/DA/TXT/?uri=CELEX:32025R0040'
-    },
-
-    // FØDEVARER
-    {
-      id: 'celex-178-2002',
-      coords: [4.35, 50.83],
-      topics: ['food', 'feed'],
-      severity: 'medium',
-      title: 'CELEX 32002R0178 – Fødevareforordningen (Sporbarhed, Tilbagetrækning & EFSA)',
-      summary:
-        'Hovedforordningen om fødevaresikkerhed, ét-led-frem/ét-led-tilbage sporbarhed og pligt til tilbagetrækning/tilbagekaldelse.',
-      url: 'https://eur-lex.europa.eu/legal-content/DA/TXT/?uri=CELEX:02002R0178-20240701'
-    },
-    {
-      id: 'celex-852-2004',
-      coords: [4.37, 50.83],
-      topics: ['food'],
-      severity: 'medium',
-      title: 'CELEX 32004R0852 – Fødevarehygiejneforordningen (HACCP & GHP)',
-      summary:
-        'Generelle hygiejnebestemmelser for fødevarevirksomheder, krav til HACCP-baseret egenkontrol og god hygiejnepraksis.',
-      url: 'https://eur-lex.europa.eu/legal-content/DA/TXT/?uri=CELEX:02004R0852-20210324'
-    },
-    {
-      id: 'celex-2023-915',
-      coords: [4.39, 50.83],
-      topics: ['food', 'feed'],
-      severity: 'high',
-      title: 'CELEX 32023R0915 – Grænseværdier for kontaminanter (Mykotoksiner, Tungmetaller, PFAS)',
-      summary:
-        'Gældende maksimalgrænseværdier i fødevarer for aflatoksiner, ochratoksin A, DON, zearalenon, bly, cadmium, kviksølv og PFAS.',
-      url: 'https://eur-lex.europa.eu/legal-content/DA/TXT/?uri=CELEX:32023R0915'
-    },
-    {
-      id: 'celex-2073-2005',
-      coords: [4.41, 50.82],
-      topics: ['food', 'veterinary'],
-      severity: 'medium',
-      title: 'CELEX 32005R2073 – Mikrobiologiske kriterier for fødevarer',
-      summary:
-        'Fødevaresikkerheds- og proceshygiejnekriterier for bl.a. Listeria monocytogenes, Salmonella, E. coli og udtagning af prøveplaner.',
-      url: 'https://eur-lex.europa.eu/legal-content/DA/TXT/?uri=CELEX:02005R2073-20200308'
-    },
-    {
-      id: 'celex-1169-2011',
-      coords: [4.43, 50.82],
-      topics: ['food'],
-      severity: 'info',
-      title: 'CELEX 32011R1169 – Mærkningsforordningen (Allergener & Næringsdeklaration)',
-      summary:
-        'Regler for obligatorisk fødevareinformation, fremhævelse af allergener, oprindelsesland og holdbarhedsmærkning.',
-      url: 'https://eur-lex.europa.eu/legal-content/DA/TXT/?uri=CELEX:02011R1169-20180101'
-    },
-
-    // FODER
-    {
-      id: 'celex-183-2005',
-      coords: [4.34, 50.87],
-      topics: ['feed'],
-      severity: 'medium',
-      title: 'CELEX 32005R0183 – Foderhygiejneforordningen',
-      summary:
-        'EU-krav til fodervirksomheders registrering/godkendelse, HACCP, sporbarhed og forebyggelse af krydskontaminering.',
-      url: 'https://eur-lex.europa.eu/legal-content/DA/TXT/?uri=CELEX:02005R0183-20220128'
-    },
-    {
-      id: 'celex-767-2009',
-      coords: [4.36, 50.87],
-      topics: ['feed'],
-      severity: 'medium',
-      title: 'CELEX 32009R0767 – Markedsføring og mærkning af foder',
-      summary:
-        'Regler for fodermidler, foderblandinger, deklaration af analytiske bestanddele og uønskede stoffer i foder.',
-      url: 'https://eur-lex.europa.eu/legal-content/DA/TXT/?uri=CELEX:02009R0767-20181226'
-    },
-
-    // VETERINÆR & DYR
-    {
-      id: 'celex-853-2004',
-      coords: [4.42, 50.84],
-      topics: ['veterinary', 'food'],
-      severity: 'medium',
-      title: 'CELEX 32004R0853 – Særlige hygiejnebestemmelser for animalske fødevarer',
-      summary:
-        'Krav til slagterier, opskæringsvirksomheder, kødtilberedning, sundhedsmærke/identifikationsmærke og kølekæde.',
-      url: 'https://eur-lex.europa.eu/legal-content/DA/TXT/?uri=CELEX:02004R0853-20241109'
-    },
-    {
-      id: 'celex-2016-429',
-      coords: [4.44, 50.84],
-      topics: ['veterinary'],
-      severity: 'high',
-      title: 'CELEX 32016R0429 – EU Dyresundhedsloven (Animal Health Law)',
-      summary:
-        'EU’s samlede regelsæt for forebyggelse og bekæmpelse af overførbare dyresygdomme, flytning af dyr og sundhedscertifikater.',
-      url: 'https://eur-lex.europa.eu/legal-content/DA/TXT/?uri=CELEX:02016R0429-20210421'
-    },
-    {
-      id: 'celex-2017-625',
-      coords: [4.45, 50.86],
-      topics: ['food', 'feed', 'veterinary', 'packaging'],
-      severity: 'medium',
-      title: 'CELEX 32017R0625 – Kontrolforordningen (Offentlig kontrol & TRACES)',
-      summary:
-        'Tværgående EU-regler for myndighedskontrol, audit, grænsekontrolstationer, TRACES-certifikater og prøveudtagning.',
-      url: 'https://eur-lex.europa.eu/legal-content/DA/TXT/?uri=CELEX:02017R0625-20250105'
-    }
-  ];
-
-  const mappedCore = coreEurLex.map((item) => ({
+  features.push({
     type: 'Feature',
-    geometry: { type: 'Point', coordinates: item.coords },
+    geometry: { type: 'Point', coordinates: [12.35, 55.66] },
     properties: {
-      id: item.id,
-      layer: 'regulatory',
-      region: 'EU',
-      topics: item.topics,
-      severity: item.severity,
-      title: item.title,
-      summary: item.summary,
-      source: 'EUR-Lex CELEX (DA)',
-      timestamp: nowIso,
-      url: item.url
-    }
-  }));
-
-  return [...mappedLive, ...mappedCore];
-}
-
-function getBaselineNodes() {
-  return KEY_HUBS.map((hub, idx) => ({
-    type: 'Feature',
-    geometry: { type: 'Point', coordinates: [hub.lon, hub.lat] },
-    properties: {
-      id: `hub-${idx}`,
-      layer: hub.type,
-      region: hub.region,
-      topics: ['general'],
-      severity: hub.region === 'GLOBAL' ? 'medium' : 'info',
-      title: `Knudepunkt: ${hub.name}`,
-      summary:
-        hub.type === 'waterways'
-          ? 'Kritisk maritim transportkorridor.'
-          : 'Regionalt industri- og logistikområde.',
-      source: 'Strukturkort',
-      timestamp: new Date().toISOString(),
-      url: ''
-    }
-  }));
-}
-
-export async function handler() {
-  const [energy, animalHealth, rasff, weather, eurLex] = await Promise.all([
-    fetchEnergyPrices(),
-    fetchWoahAnimalHealth(),
-    fetchRasffAlerts(),
-    fetchWeatherHubs(),
-    fetchEurLexLegislation()
-  ]);
-
-  const features = [
-    ...eurLex,
-    ...rasff,
-    ...animalHealth,
-    ...energy,
-    ...weather,
-    ...getBaselineNodes()
-  ];
-
-  return {
-    statusCode: 200,
-    headers: {
-      'Content-Type': 'application/json',
-      'Cache-Control': 'public, max-age=180'
-    },
-    body: JSON.stringify({
-      type: 'FeatureCollection',
-      generatedAt: new Date().toISOString(),
-      features
-    })
-  };
-}
+      id: 'fvst-recalls-portal',
+      layer: 'rasff',
+      region: 'DK',
+      topics: ['food', 'feed', 'packaging', 'veterinary'],
+      severity: 'high',
+      title: 'Fødevarestyrelsen: Alle Aktive Tilbagekaldelser i
