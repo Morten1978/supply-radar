@@ -36,10 +36,8 @@ const COUNTRY_COORDS = {
   korea: [127.76, 35.9]
 };
 
-// Emnefilter til fødevarer, foder, emballage, plast, FCM, veterinær & kontrol
 const FOOD_FEED_PACKAGING_REGEX = new RegExp(
   [
-    // Dansk
     'fødevar', 'foder', 'hygiejne', 'emballage', 'plast', 'kontaktmaterial',
     'migration', 'mærkning', 'allergen', 'tilsætningsstof', 'kontaminant',
     'mykotoksin', 'pesticid', 'restkoncentration', 'mikrobiologi', 'salmonella',
@@ -47,7 +45,6 @@ const FOOD_FEED_PACKAGING_REGEX = new RegExp(
     'fiskeri', 'økologi', 'sporbarhed', 'eksportcertifikat', 'kontrol',
     'zoonos', 'dyresundhed', 'bisphenol', 'pfas', 'genanvendt', 'affald',
     'novel food', 'gmo', 'genmodificer', 'anprisning', 'kosttilskud',
-    // Engelsk (EU / EUR-Lex)
     'food', 'feed', 'hygiene', 'packaging', 'plastic', 'contact material',
     'migration', 'labelling', 'labeling', 'allergen', 'additive', 'contaminant',
     'mycotoxin', 'pesticide', 'maximum residue', 'mrl', 'microbiolog',
@@ -142,12 +139,13 @@ async function fetchEnergyPrices() {
           properties: {
             id: `energy-dk1-${timeStr}`,
             layer: 'energy_infra',
+            region: 'DK',
             severity: priceDkk > 1200 ? 'high' : 'info',
             title: `Elspot DK1 (Vest): ${Math.round(priceDkk)} DKK/MWh`,
             summary: `Timepris (${timeStr.slice(11, 16)}): ${(priceDkk / 1000).toFixed(2)} kr./kWh ekskl. tariffer.`,
             source: 'Energi Data Service',
             timestamp: timeStr || new Date().toISOString(),
-            url: 'https://www.energidataservice.dk/'
+            url: 'https://www.energidataservice.dk/tso-electricity/DayAheadPrices'
           }
         });
       }
@@ -161,12 +159,13 @@ async function fetchEnergyPrices() {
           properties: {
             id: `energy-dk2-${timeStr}`,
             layer: 'energy_infra',
+            region: 'DK',
             severity: priceDkk > 1200 ? 'high' : 'info',
             title: `Elspot DK2 (Øst): ${Math.round(priceDkk)} DKK/MWh`,
             summary: `Timepris (${timeStr.slice(11, 16)}): ${(priceDkk / 1000).toFixed(2)} kr./kWh ekskl. tariffer.`,
             source: 'Energi Data Service',
             timestamp: timeStr || new Date().toISOString(),
-            url: 'https://www.energidataservice.dk/'
+            url: 'https://www.energidataservice.dk/tso-electricity/DayAheadPrices'
           }
         });
       }
@@ -202,6 +201,7 @@ async function fetchWoahAnimalHealth() {
         properties: {
           id: `woah-${idx}`,
           layer: 'animal_health',
+          region: 'GLOBAL',
           severity: isOutbreak ? 'high' : 'medium',
           title: `WOAH (OIE): ${item.title}`,
           summary:
@@ -209,7 +209,7 @@ async function fetchWoahAnimalHealth() {
             'Opdatering fra World Organisation for Animal Health (dyresundhed & eksportrestriktioner).',
           source: 'WOAH / OIE',
           timestamp: item.pubDate,
-          url: item.link || 'https://wahis.woah.org/'
+          url: item.link || 'https://wahis.woah.org/#/events'
         }
       };
     });
@@ -220,6 +220,7 @@ async function fetchWoahAnimalHealth() {
       properties: {
         id: 'woah-wahis-portal',
         layer: 'animal_health',
+        region: 'GLOBAL',
         severity: 'medium',
         title: 'WOAH WAHIS – Globale Udbrudsrapporter',
         summary:
@@ -247,7 +248,7 @@ async function fetchRasffAlerts() {
           Accept: 'application/json'
         },
         body: JSON.stringify({
-          parameters: { pageNumber: 1, pageSize: 8 },
+          parameters: { pageNumber: 1, pageSize: 10 },
           sort: { field: 'EC_VALIDATION_DATE', direction: 'DESC' }
         })
       }
@@ -257,13 +258,18 @@ async function fetchRasffAlerts() {
       const data = await res.json();
       const list = data.notifications || data.content || data.results || [];
       if (Array.isArray(list) && list.length > 0) {
-        return list.slice(0, 8).map((n, idx) => {
+        return list.slice(0, 10).map((n, idx) => {
           const subject = n.subject || n.product || 'RASFF Fødevareadvarsel';
           const origin =
             (Array.isArray(n.originCountries) ? n.originCountries.join(', ') : n.origin) ||
             'EU / Import';
           const notifying = n.notifyingCountry || 'EU';
           const ref = n.reference || `rasff-${idx}`;
+          const notifId = n.id || n.notificationId;
+          const directUrl = notifId
+            ? `https://webgate.ec.europa.eu/rasff-window/screen/notification/${notifId}`
+            : `https://webgate.ec.europa.eu/rasff-window/screen/search?reference=${encodeURIComponent(ref)}`;
+
           return {
             type: 'Feature',
             geometry: {
@@ -273,12 +279,13 @@ async function fetchRasffAlerts() {
             properties: {
               id: `rasff-${ref}`,
               layer: 'rasff',
+              region: 'EU',
               severity: 'high',
               title: `RASFF (${ref}): ${subject}`,
               summary: `Oprindelse: ${origin} | Anmeldt af: ${notifying} | Kategori: ${n.productCategory || 'Fødevarer/Foder/FCM'}`,
               source: 'EU RASFF Live',
               timestamp: n.ecValidationDate || new Date().toISOString(),
-              url: 'https://webgate.ec.europa.eu/rasff-window/screen/search'
+              url: directUrl
             }
           };
         });
@@ -295,6 +302,7 @@ async function fetchRasffAlerts() {
       properties: {
         id: 'rasff-portal',
         layer: 'rasff',
+        region: 'EU',
         severity: 'high',
         title: 'EU RASFF Window (Fødevarer, Foder & Emballage/FCM)',
         summary: 'Overvågning af grænseafvisninger, mikrobiologi, mykotoksiner og migration fra emballage.',
@@ -308,11 +316,11 @@ async function fetchRasffAlerts() {
 
 async function fetchWeatherHubs() {
   const weatherPoints = [
-    { name: 'Storebælt / Nyborg', lat: 55.31, lon: 10.79 },
-    { name: 'Rotterdam / Nordsøen', lat: 51.95, lon: 4.14 },
-    { name: 'Suez / Østlige Middelhav', lat: 30.58, lon: 32.27 },
-    { name: 'São Paulo (Kaffe/Sukker-bælte)', lat: -23.55, lon: -46.63 },
-    { name: 'Midtvesten USA (Korn/Soja)', lat: 41.87, lon: -93.09 }
+    { name: 'Storebælt / Nyborg', lat: 55.31, lon: 10.79, region: 'DK' },
+    { name: 'Rotterdam / Nordsøen', lat: 51.95, lon: 4.14, region: 'EU' },
+    { name: 'Suez / Østlige Middelhav', lat: 30.58, lon: 32.27, region: 'GLOBAL' },
+    { name: 'São Paulo (Kaffe/Sukker-bælte)', lat: -23.55, lon: -46.63, region: 'GLOBAL' },
+    { name: 'Midtvesten USA (Korn/Soja)', lat: 41.87, lon: -93.09, region: 'GLOBAL' }
   ];
 
   const results = await Promise.all(
@@ -329,6 +337,7 @@ async function fetchWeatherHubs() {
           properties: {
             id: `weather-${idx}`,
             layer: 'weather',
+            region: pt.region,
             severity: wind > 45 ? 'high' : wind > 25 ? 'medium' : 'info',
             title: `Vejr & Logistik: ${pt.name}`,
             summary: `Temp: ${cur.temperature_2m}°C | Vind: ${wind} km/t | Nedbør: ${cur.precipitation} mm`,
@@ -346,11 +355,10 @@ async function fetchWeatherHubs() {
   return results.filter(Boolean);
 }
 
-// 1. EU-lovgivning (EUR-Lex / CELEX) filtreret på fødevarer, foder, emballage & plast
 async function fetchEurLexFoodFeedPackaging() {
   const feeds = [
-    'https://eur-lex.europa.eu/EN/display-feed.rss?rssId=162', // Nyeste retsakter i EU-Tidende (L-serien)
-    'https://eur-lex.europa.eu/EN/display-feed.rss?rssId=161'  // Lovforslag & kommissionsdokumenter (COM)
+    'https://eur-lex.europa.eu/EN/display-feed.rss?rssId=162',
+    'https://eur-lex.europa.eu/EN/display-feed.rss?rssId=161'
   ];
 
   const collected = [];
@@ -378,6 +386,7 @@ async function fetchEurLexFoodFeedPackaging() {
     properties: {
       id: `eurlex-food-${idx}`,
       layer: 'regulatory',
+      region: 'EU',
       severity: /plastic|packaging|contaminant|mycotoxin|pfas|recall|ban/i.test(item.title)
         ? 'high'
         : 'medium',
@@ -390,16 +399,9 @@ async function fetchEurLexFoodFeedPackaging() {
   }));
 }
 
-// 2. Dansk lovgivning (Retsinformation) – Fødevareministeriet, fødevarer, foder & emballage
 async function fetchDanishLegislation() {
   const features = [];
-  const queries = [
-    'fødevarer',
-    'foder',
-    'fødevarekontaktmaterialer',
-    'emballage'
-  ];
-
+  const queries = ['fødevarer', 'foder', 'fødevarekontaktmaterialer', 'emballage'];
   const seenIds = new Set();
 
   for (const q of queries) {
@@ -434,6 +436,7 @@ async function fetchDanishLegislation() {
           properties: {
             id: `retsinfo-${docId}`,
             layer: 'regulatory',
+            region: 'DK',
             severity: 'medium',
             title: `DK Lovgivning: ${title}`,
             summary: `Ressort: ${ressort} | Bekendtgørelse/Lov om fødevarer, foder eller emballage.`,
@@ -450,7 +453,6 @@ async function fetchDanishLegislation() {
     }
   }
 
-  // Sikrer fast genvej til Retsinformations samlede Fødevare- og Emballageoversigt + Fødevarestyrelsens vejledninger
   features.push(
     {
       type: 'Feature',
@@ -458,6 +460,7 @@ async function fetchDanishLegislation() {
       properties: {
         id: 'dk-retsinfo-fvm',
         layer: 'regulatory',
+        region: 'DK',
         severity: 'info',
         title: 'Retsinformation: Gældende Bekendtgørelser (Fødevarer, Foder & FCM)',
         summary:
@@ -473,6 +476,7 @@ async function fetchDanishLegislation() {
       properties: {
         id: 'dk-fvst-fcm-vejledning',
         layer: 'regulatory',
+        region: 'DK',
         severity: 'info',
         title: 'Fødevarestyrelsen: Vejledninger om Fødevarekontaktmaterialer & Plast',
         summary:
@@ -494,6 +498,7 @@ function getBaselineNodes() {
     properties: {
       id: `hub-${idx}`,
       layer: hub.type,
+      region: hub.region,
       severity: hub.region === 'GLOBAL' ? 'medium' : 'info',
       title: `Knudepunkt: ${hub.name}`,
       summary:
