@@ -32,6 +32,7 @@ const COUNTRY_COORDS = {
   romania: [24.96, 45.94],
   hungary: [19.5, 47.16],
   belgium: [4.46, 50.5],
+  argentina: [-63.61, -38.41],
   japan: [138.25, 36.2],
   korea: [127.76, 35.9]
 };
@@ -58,6 +59,47 @@ const FOOD_FEED_PACKAGING_REGEX = new RegExp(
 
 function matchesDomain(text) {
   return FOOD_FEED_PACKAGING_REGEX.test(text || '');
+}
+
+// Klassificerer hændelsen i faglige emnetags til hurtig filtrering i UI
+function classifyTopics(text) {
+  const t = (text || '').toLowerCase();
+  const topics = [];
+  if (/emballage|plast|kontaktmaterial|migration|bisphenol|pfas|genanvendt|packaging|plastic|contact material|recycled|10\/2011|2022\/1616|fcm/.test(t)) {
+    topics.push('packaging');
+  }
+  if (/foder|feed|linseed|groundnut|mykotoksin|mycotoxin|aflatoxin/.test(t)) {
+    topics.push('feed');
+  }
+  if (/veterinær|dyresundhed|woah|oie|influenza|swine|fever|bluetongue|zoonos|slagteri|kød|meat|poultry|pui|animal health|slaughter|veterinary/.test(t)) {
+    topics.push('veterinary');
+  }
+  if (/fødevar|hygiejne|mærkning|allergen|salmonella|listeria|pesticid|food|hygiene|labelling|allergen|contaminant|novel food|dairy|baby food/.test(t)) {
+    topics.push('food');
+  }
+  return topics.length ? topics : ['general'];
+}
+
+// Udtrækker ren tekst fra både strenge, arrays og EU-API-objekter ({ name / description / label })
+function extractText(val, fallback = '') {
+  if (!val) return fallback;
+  if (typeof val === 'string') return val;
+  if (Array.isArray(val)) {
+    const mapped = val.map((item) => extractText(item, '')).filter(Boolean);
+    return mapped.length ? mapped.join(', ') : fallback;
+  }
+  if (typeof val === 'object') {
+    return (
+      val.name ||
+      val.description ||
+      val.label ||
+      val.countryName ||
+      val.value ||
+      val.code ||
+      fallback
+    );
+  }
+  return String(val);
 }
 
 function geocodeText(text, fallback = [4.37, 50.85], offsetIdx = 0) {
@@ -140,6 +182,7 @@ async function fetchEnergyPrices() {
             id: `energy-dk1-${timeStr}`,
             layer: 'energy_infra',
             region: 'DK',
+            topics: ['general'],
             severity: priceDkk > 1200 ? 'high' : 'info',
             title: `Elspot DK1 (Vest): ${Math.round(priceDkk)} DKK/MWh`,
             summary: `Timepris (${timeStr.slice(11, 16)}): ${(priceDkk / 1000).toFixed(2)} kr./kWh ekskl. tariffer.`,
@@ -160,6 +203,7 @@ async function fetchEnergyPrices() {
             id: `energy-dk2-${timeStr}`,
             layer: 'energy_infra',
             region: 'DK',
+            topics: ['general'],
             severity: priceDkk > 1200 ? 'high' : 'info',
             title: `Elspot DK2 (Øst): ${Math.round(priceDkk)} DKK/MWh`,
             summary: `Timepris (${timeStr.slice(11, 16)}): ${(priceDkk / 1000).toFixed(2)} kr./kWh ekskl. tariffer.`,
@@ -202,6 +246,7 @@ async function fetchWoahAnimalHealth() {
           id: `woah-${idx}`,
           layer: 'animal_health',
           region: 'GLOBAL',
+          topics: ['veterinary'],
           severity: isOutbreak ? 'high' : 'medium',
           title: `WOAH (OIE): ${item.title}`,
           summary:
@@ -221,6 +266,7 @@ async function fetchWoahAnimalHealth() {
         id: 'woah-wahis-portal',
         layer: 'animal_health',
         region: 'GLOBAL',
+        topics: ['veterinary'],
         severity: 'medium',
         title: 'WOAH WAHIS – Globale Udbrudsrapporter',
         summary:
@@ -248,7 +294,7 @@ async function fetchRasffAlerts() {
           Accept: 'application/json'
         },
         body: JSON.stringify({
-          parameters: { pageNumber: 1, pageSize: 10 },
+          parameters: { pageNumber: 1, pageSize: 12 },
           sort: { field: 'EC_VALIDATION_DATE', direction: 'DESC' }
         })
       }
@@ -258,13 +304,12 @@ async function fetchRasffAlerts() {
       const data = await res.json();
       const list = data.notifications || data.content || data.results || [];
       if (Array.isArray(list) && list.length > 0) {
-        return list.slice(0, 10).map((n, idx) => {
-          const subject = n.subject || n.product || 'RASFF Fødevareadvarsel';
-          const origin =
-            (Array.isArray(n.originCountries) ? n.originCountries.join(', ') : n.origin) ||
-            'EU / Import';
-          const notifying = n.notifyingCountry || 'EU';
-          const ref = n.reference || `rasff-${idx}`;
+        return list.slice(0, 12).map((n, idx) => {
+          const subject = extractText(n.subject || n.product, 'RASFF Fødevareadvarsel');
+          const origin = extractText(n.originCountries || n.origin, 'EU / Import');
+          const notifying = extractText(n.notifyingCountry, 'EU');
+          const category = extractText(n.productCategory, 'Fødevarer/Foder/FCM');
+          const ref = extractText(n.reference, `rasff-${idx}`);
           const notifId = n.id || n.notificationId;
           const directUrl = notifId
             ? `https://webgate.ec.europa.eu/rasff-window/screen/notification/${notifId}`
@@ -280,9 +325,10 @@ async function fetchRasffAlerts() {
               id: `rasff-${ref}`,
               layer: 'rasff',
               region: 'EU',
+              topics: classifyTopics(`${subject} ${category}`),
               severity: 'high',
               title: `RASFF (${ref}): ${subject}`,
-              summary: `Oprindelse: ${origin} | Anmeldt af: ${notifying} | Kategori: ${n.productCategory || 'Fødevarer/Foder/FCM'}`,
+              summary: `Oprindelse: ${origin} | Anmeldt af: ${notifying} | Kategori: ${category}`,
               source: 'EU RASFF Live',
               timestamp: n.ecValidationDate || new Date().toISOString(),
               url: directUrl
@@ -303,6 +349,7 @@ async function fetchRasffAlerts() {
         id: 'rasff-portal',
         layer: 'rasff',
         region: 'EU',
+        topics: ['food', 'feed', 'packaging'],
         severity: 'high',
         title: 'EU RASFF Window (Fødevarer, Foder & Emballage/FCM)',
         summary: 'Overvågning af grænseafvisninger, mikrobiologi, mykotoksiner og migration fra emballage.',
@@ -338,6 +385,7 @@ async function fetchWeatherHubs() {
             id: `weather-${idx}`,
             layer: 'weather',
             region: pt.region,
+            topics: ['general'],
             severity: wind > 45 ? 'high' : wind > 25 ? 'medium' : 'info',
             title: `Vejr & Logistik: ${pt.name}`,
             summary: `Temp: ${cur.temperature_2m}°C | Vind: ${wind} km/t | Nedbør: ${cur.precipitation} mm`,
@@ -387,6 +435,7 @@ async function fetchEurLexFoodFeedPackaging() {
       id: `eurlex-food-${idx}`,
       layer: 'regulatory',
       region: 'EU',
+      topics: classifyTopics(`${item.title} ${item.desc}`),
       severity: /plastic|packaging|contaminant|mycotoxin|pfas|recall|ban/i.test(item.title)
         ? 'high'
         : 'medium',
@@ -437,6 +486,7 @@ async function fetchDanishLegislation() {
             id: `retsinfo-${docId}`,
             layer: 'regulatory',
             region: 'DK',
+            topics: classifyTopics(`${title} ${q}`),
             severity: 'medium',
             title: `DK Lovgivning: ${title}`,
             summary: `Ressort: ${ressort} | Bekendtgørelse/Lov om fødevarer, foder eller emballage.`,
@@ -461,6 +511,7 @@ async function fetchDanishLegislation() {
         id: 'dk-retsinfo-fvm',
         layer: 'regulatory',
         region: 'DK',
+        topics: ['food', 'feed', 'packaging'],
         severity: 'info',
         title: 'Retsinformation: Gældende Bekendtgørelser (Fødevarer, Foder & FCM)',
         summary:
@@ -477,6 +528,7 @@ async function fetchDanishLegislation() {
         id: 'dk-fvst-fcm-vejledning',
         layer: 'regulatory',
         region: 'DK',
+        topics: ['packaging'],
         severity: 'info',
         title: 'Fødevarestyrelsen: Vejledninger om Fødevarekontaktmaterialer & Plast',
         summary:
@@ -499,6 +551,7 @@ function getBaselineNodes() {
       id: `hub-${idx}`,
       layer: hub.type,
       region: hub.region,
+      topics: ['general'],
       severity: hub.region === 'GLOBAL' ? 'medium' : 'info',
       title: `Knudepunkt: ${hub.name}`,
       summary:
