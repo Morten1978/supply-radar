@@ -29,6 +29,14 @@ const LAYER_CONFIG = [
   { id: 'energy_infra', label: 'Energi & Elpriser', color: '#f59e0b', icon: Zap }
 ];
 
+const TOPIC_OPTIONS = [
+  { id: 'all', label: 'Alle emner' },
+  { id: 'packaging', label: 'Emballage & Plast' },
+  { id: 'food', label: 'Fødevarer' },
+  { id: 'feed', label: 'Foder' },
+  { id: 'veterinary', label: 'Veterinær & Dyr' }
+];
+
 const VIEWS = {
   global: { label: 'Global Forsyning', center: [12, 24], zoom: 1.8 },
   dk: { label: 'DK / Nordeuropa', center: [10.2, 55.6], zoom: 6.1 }
@@ -40,6 +48,8 @@ const RANGE_MS = {
   '30d': 30 * 24 * 60 * 60 * 1000
 };
 
+const SEVERITY_WEIGHT = { high: 3, medium: 2, info: 1 };
+
 export default function App() {
   const mapContainer = useRef(null);
   const mapRef = useRef(null);
@@ -50,6 +60,8 @@ export default function App() {
   const [timeRange, setTimeRange] = useState(initialParams.get('timeRange') || '30d');
   const [severityFilter, setSeverityFilter] = useState(initialParams.get('severity') || 'all');
   const [regionFilter, setRegionFilter] = useState(initialParams.get('region') || 'all');
+  const [topicFilter, setTopicFilter] = useState(initialParams.get('topic') || 'all');
+  const [sortBy, setSortBy] = useState(initialParams.get('sort') || 'newest');
   const [searchQuery, setSearchQuery] = useState(initialParams.get('q') || '');
   const [activeLayers, setActiveLayers] = useState(() => {
     const raw = initialParams.get('layers');
@@ -67,10 +79,12 @@ export default function App() {
     params.set('timeRange', timeRange);
     params.set('severity', severityFilter);
     params.set('region', regionFilter);
+    params.set('topic', topicFilter);
+    params.set('sort', sortBy);
     if (searchQuery) params.set('q', searchQuery);
     params.set('layers', activeLayers.join(','));
     window.history.replaceState({}, '', `${window.location.pathname}?${params.toString()}`);
-  }, [view, timeRange, severityFilter, regionFilter, searchQuery, activeLayers]);
+  }, [view, timeRange, severityFilter, regionFilter, topicFilter, sortBy, searchQuery, activeLayers]);
 
   const loadFeed = async () => {
     setLoading(true);
@@ -97,7 +111,7 @@ export default function App() {
     const maxAge = RANGE_MS[timeRange] || RANGE_MS['30d'];
     const q = searchQuery.trim().toLowerCase();
 
-    return (geoData.features || []).filter((f) => {
+    const list = (geoData.features || []).filter((f) => {
       const p = f.properties || {};
 
       // 1. Kortlag
@@ -117,7 +131,13 @@ export default function App() {
       if (regionFilter === 'dk_eu' && !['DK', 'EU'].includes(p.region)) return false;
       if (regionFilter === 'dk' && p.region !== 'DK') return false;
 
-      // 5. Fritekstsøgning
+      // 5. Emnefilter (Emballage/Plast, Fødevarer, Foder, Veterinær)
+      if (topicFilter !== 'all') {
+        const topics = Array.isArray(p.topics) ? p.topics : [];
+        if (!topics.includes(topicFilter)) return false;
+      }
+
+      // 6. Fritekstsøgning
       if (q) {
         const haystack = `${p.title || ''} ${p.summary || ''} ${p.source || ''}`.toLowerCase();
         if (!haystack.includes(q)) return false;
@@ -125,7 +145,21 @@ export default function App() {
 
       return true;
     });
-  }, [geoData, activeLayers, timeRange, severityFilter, regionFilter, searchQuery]);
+
+    if (sortBy === 'risk') {
+      return [...list].sort(
+        (a, b) =>
+          (SEVERITY_WEIGHT[b.properties?.severity] || 0) -
+          (SEVERITY_WEIGHT[a.properties?.severity] || 0)
+      );
+    }
+
+    return [...list].sort((a, b) => {
+      const ta = Date.parse(a.properties?.timestamp || 0) || 0;
+      const tb = Date.parse(b.properties?.timestamp || 0) || 0;
+      return tb - ta;
+    });
+  }, [geoData, activeLayers, timeRange, severityFilter, regionFilter, topicFilter, sortBy, searchQuery]);
 
   useEffect(() => {
     if (mapRef.current) return;
@@ -374,8 +408,19 @@ export default function App() {
         </main>
 
         <aside className="sidebar-right">
-          <div className="panel-title">
-            <MapPin size={15} /> HÆNDELSESFEED ({filteredFeatures.length})
+          <div className="panel-title space-between">
+            <span className="title-group">
+              <MapPin size={15} /> HÆNDELSESFEED ({filteredFeatures.length})
+            </span>
+            <select
+              className="sort-select"
+              value={sortBy}
+              onChange={(e) => setSortBy(e.target.value)}
+              title="Sortér hændelser"
+            >
+              <option value="newest">Nyeste først</option>
+              <option value="risk">Højeste risiko</option>
+            </select>
           </div>
 
           <div className="filter-box">
@@ -397,6 +442,19 @@ export default function App() {
                   <X size={13} />
                 </button>
               )}
+            </div>
+
+            <div className="topic-pills">
+              {TOPIC_OPTIONS.map((topic) => (
+                <button
+                  key={topic.id}
+                  type="button"
+                  className={topicFilter === topic.id ? 'active' : ''}
+                  onClick={() => setTopicFilter(topic.id)}
+                >
+                  {topic.label}
+                </button>
+              ))}
             </div>
 
             <div className="severity-pills">
@@ -421,7 +479,7 @@ export default function App() {
           <div className="feed-list">
             {filteredFeatures.length === 0 ? (
               <div className="empty-feed">
-                Ingen hændelser matcher dine nuværende filtre. Prøv at aktivere flere kortlag eller ryd søgefeltet.
+                Ingen hændelser matcher dine nuværende filtre. Prøv at vælge "Alle emner" eller aktivere flere kortlag.
               </div>
             ) : (
               filteredFeatures.map((feature) => {
